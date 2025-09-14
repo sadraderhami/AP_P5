@@ -20,7 +20,6 @@ public class BoardFileRepo {
     private final Path file;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
 
-    // Gson that understands java.time.Instant
     private final Gson gson = new GsonBuilder()
             .registerTypeAdapter(Instant.class,
                     (com.google.gson.JsonSerializer<Instant>) (src, t, ctx) ->

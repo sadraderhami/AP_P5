@@ -1,8 +1,10 @@
 package ap.todo.server;
 
 import ap.todo.server.repo.BoardFileRepo;
+import ap.todo.server.repo.TaskFileRepo;
 import ap.todo.server.repo.UserFileRepo;
 import ap.todo.server.service.BoardService;
+import ap.todo.server.service.TaskService;
 import ap.todo.server.service.UserService;
 
 import java.net.ServerSocket;
@@ -19,10 +21,13 @@ public class ServerMain {
         var repo = new UserFileRepo("data/users.json");      // ← file path
         var userService = new UserService(repo);
 
-        var repo2 = new BoardFileRepo("data/board.json");
+        var repo2 = new BoardFileRepo("data/boards.json");
         var boardService = new BoardService(repo2);
 
-        ProtocolRouter router = new ProtocolRouter(udp,userService,boardService);
+        var taskRepo = new TaskFileRepo("data/tasks.json");
+        var taskService = new TaskService(taskRepo);
+
+        ProtocolRouter router = new ProtocolRouter(udp, userService, boardService, taskService);
 
         try (ServerSocket server = new ServerSocket(tcpPort)) {
             System.out.println("Server TCP on " + tcpPort + ", UDP sender port " + udp.port());

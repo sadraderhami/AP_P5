@@ -1,6 +1,7 @@
 package ap.todo.client;
 
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import java.util.Map;
@@ -10,146 +11,252 @@ public class CliLoop {
     private final TcpClient tcp;
     private final UdpListener udp;
     private final Gson gson = new Gson();
+
     private String token = null;
+    private String currentUser = null;
     private String viewingBoardId = null;
 
     public CliLoop(TcpClient t, UdpListener u) {
-        this.tcp = t;
-        this.udp = u;
+        this.tcp = t; this.udp = u;
     }
 
     public void run() throws Exception {
         Scanner sc = new Scanner(System.in);
-        System.out.println("Commands: register u p | login u p | create_board name | view_board id | add_task \"title;desc\" PRIORITY | list_tasks | exit");
+        System.out.println("Commands:");
+        System.out.println("  register <user> <pass>");
+        System.out.println("  login <user> <pass>");
+        System.out.println("  logout");
+        System.out.println("  create_board <name>");
+        System.out.println("  list_boards");
+        System.out.println("  add_user_to_board <boardId> <username>");
+        System.out.println("  view_board <boardId>");
+        System.out.println("  add_task \"title;desc\" <PRIORITY>");
+        System.out.println("  list_tasks");
+        System.out.println("  update_task_status <taskId> <todo|inProgress|done>");
+        System.out.println("  delete_task <taskId>");
+        System.out.println("  exit");
 
         while (true) {
             System.out.print("> ");
-            String line = sc.nextLine();
-            if (line.equals("exit")) break;
-            String[] parts = line.split("\s+", 3);
+            String line = sc.nextLine().trim();
+            if (line.isEmpty()) continue;
+            if (line.equalsIgnoreCase("exit")) break;
+
+            String[] parts = line.split("\\s+", 3);
 
             JsonObject req = new JsonObject();
             req.addProperty("requestId", java.util.UUID.randomUUID().toString());
 
-
-            switch (parts[0]) {
-                case "register" -> {
-                    req.addProperty("action", "REGISTER");
-                    JsonObject d = new JsonObject();
-                    d.addProperty("username", parts[1]);
-                    d.addProperty("password", parts[2]);
-                    req.add("data", d);
-                }
-                case "login" -> {
-                    req.addProperty("action", "LOGIN");
-                    JsonObject d = new JsonObject();
-                    d.addProperty("username", parts[1]);
-                    d.addProperty("password", parts[2]);
-                    req.add("data", d);
-                }
-                case "create_board" -> {
-                    req.addProperty("action", "CREATE_BOARD");
-                    req.addProperty("token", token);
-                    JsonObject d = new JsonObject();
-                    d.addProperty("boardName", parts[1]);
-                    req.add("data", d);
-                }
-                case "view_board" -> {
-                    viewingBoardId = parts[1];
-                    req.addProperty("action", "VIEW_BOARD");
-                    req.addProperty("token", token);
-                    JsonObject d = new JsonObject();
-                    d.addProperty("boardId", viewingBoardId);
-                    d.addProperty("udpPort", udp.port());
-                    req.add("data", d);
-                }
-                case "add_task" -> {
-                    String prio = parts[2];
-                    String[] td = parts[1].split(";", 2);
-                    req.addProperty("action", "ADD_TASK");
-                    req.addProperty("token", token);
-                    JsonObject d = new JsonObject();
-                    d.addProperty("boardId", viewingBoardId);
-                    d.addProperty("title", td[0]);
-                    d.addProperty("description", td.length > 1 ? td[1] : "");
-                    d.addProperty("priority", prio);
-                    req.add("data", d);
-                }
-                case "list_tasks" -> {
-                    req.addProperty("action", "LIST_TASKS");
-                    req.addProperty("token", token);
-                    JsonObject d = new JsonObject();
-                    d.addProperty("boardId", viewingBoardId); // must have viewed a board first
-                    req.add("data", d);
-                }
-
-                default -> {
-                    System.out.println("unknown command");
-                    continue;
-                }
-            }
-
-            tcp.send(gson.toJson(req));
-            String respStr = tcp.take();
-//            System.out.println(respStr);
-            printResponse(respStr);
-
-            // pick token after login
-            if ("LOGIN".equals(req.get("action").getAsString())) {
-                try {
-                    var map = gson.fromJson(respStr, Map.class);
-                    if ("SUCCESS".equals(map.get("status"))) {
-                        @SuppressWarnings("unchecked")
-                        Map<String, Object> data = (Map<String, Object>) map.get("data");
-                        Object t = data.get("token");
-                        if (t != null) token = t.toString();
+            try {
+                switch (parts[0]) {
+                    case "register" -> {
+                        if (parts.length < 3) { out("usage: register <user> <pass>"); continue; }
+                        req.addProperty("action", "REGISTER");
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", parts[1]);
+                        d.addProperty("password", parts[2]);
+                        req.add("data", d);
                     }
-                } catch (Exception ignore) {
+                    case "login" -> {
+                        if (parts.length < 3) { out("usage: login <user> <pass>"); continue; }
+                        req.addProperty("action", "LOGIN");
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", parts[1]);
+                        d.addProperty("password", parts[2]);
+                        req.add("data", d);
+                    }
+                    case "logout" -> {
+                        req.addProperty("action", "LOGOUT");
+                        req.add("data", new JsonObject());
+                        // local state cleanup after success below
+                    }
+                    case "create_board" -> {
+                        if (!requireLoggedIn()) continue;
+                        if (parts.length < 2) { out("usage: create_board <name>"); continue; }
+                        req.addProperty("action", "CREATE_BOARD");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", currentUser);
+                        d.addProperty("boardName", parts[1]);
+                        req.add("data", d);
+                    }
+                    case "list_boards" -> {
+                        if (!requireLoggedIn()) continue;
+                        req.addProperty("action", "LIST_BOARDS");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", currentUser);
+                        req.add("data", d);
+                    }
+                    case "add_user_to_board" -> {
+                        if (!requireLoggedIn()) continue;
+                        if (parts.length < 3) { out("usage: add_user_to_board <boardId> <username>"); continue; }
+                        req.addProperty("action", "ADD_USER_TO_BOARD");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", currentUser);  // caller (not used on server yet)
+                        d.addProperty("boardId", parts[1]);
+                        d.addProperty("targetUsername", parts[2]);     // target username (server expects key = "username")
+                        req.add("data", d);
+                    }
+                    case "view_board" -> {
+                        if (!requireLoggedIn()) continue;
+                        if (parts.length < 2) { out("usage: view_board <boardId>"); continue; }
+                        viewingBoardId = parts[1];
+                        req.addProperty("action", "VIEW_BOARD");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", currentUser);
+                        d.addProperty("boardId", viewingBoardId);
+                        d.addProperty("udpPort", udp.port());
+                        req.add("data", d);
+                    }
+                    case "add_task" -> {
+                        if (viewingBoardId == null) { out("view a board first: view_board <boardId>"); continue; }
+                        if (parts.length < 3) { out("usage: add_task \"title;desc\" <PRIORITY>"); continue; }
+                        String prio = parts[2];
+                        String[] td = parts[1].split(";", 2);
+                        String title = td[0];
+                        String desc  = (td.length > 1 ? td[1] : "");
+                        req.addProperty("action", "ADD_TASK");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("boardId", viewingBoardId);
+                        d.addProperty("title", title);
+                        d.addProperty("description", desc);
+                        d.addProperty("priority", prio);
+                        req.add("data", d);
+                    }
+                    case "list_tasks" -> {
+                        if (viewingBoardId == null) { out("view a board first: view_board <boardId>"); continue; }
+                        req.addProperty("action", "LIST_TASKS");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("boardId", viewingBoardId);
+                        req.add("data", d);
+                    }
+                    case "update_task_status" -> {
+                        if (parts.length < 3) { out("usage: update_task_status <taskId> <todo|inProgress|done>"); continue; }
+                        req.addProperty("action", "UPDATE_TASK_STATUS");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("taskId", parts[1]);
+                        d.addProperty("newStatus", parts[2]);
+                        req.add("data", d);
+                    }
+                    case "delete_task" -> {
+                        if (parts.length < 2) { out("usage: delete_task <taskId>"); continue; }
+                        req.addProperty("action", "DELETE_TASK");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("taskId", parts[1]);
+                        req.add("data", d);
+                    }
+                    default -> {
+                        out("unknown command");
+                        continue;
+                    }
                 }
+
+                // send -> receive
+                tcp.send(gson.toJson(req));
+                String respStr = tcp.take();
+                printResponse(respStr);
+
+                // update local state after login/logout
+                String action = req.get("action").getAsString();
+                if ("LOGIN".equals(action)) {
+                    try {
+                        var map = gson.fromJson(respStr, Map.class);
+                        if ("SUCCESS".equals(map.get("status"))) {
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> data = (Map<String, Object>) map.get("data");
+                            Object t = data.get("token");
+                            Object u = data.get("username");
+                            if (t != null) token = t.toString();
+                            if (u != null) currentUser = u.toString();
+                            out("Logged in as " + currentUser);
+                        }
+                    } catch (Exception ignore) {}
+                } else if ("LOGOUT".equals(action)) {
+                    token = null;
+                    currentUser = null;
+                    viewingBoardId = null;
+                    out("Logged out.");
+                }
+
+            } catch (ArrayIndexOutOfBoundsException e) {
+                out("invalid arguments for command: " + parts[0]);
+            } catch (Exception e) {
+                out("client error: " + e.getMessage());
             }
         }
     }
 
+    private boolean requireLoggedIn() {
+        if (currentUser == null) {
+            out("please login first");
+            return false;
+        }
+        return true;
+    }
+
     private void printResponse(String respStr) {
-        var obj = gson.fromJson(respStr, com.google.gson.JsonObject.class);
+        var obj = gson.fromJson(respStr, JsonObject.class);
         String status = obj.get("status").getAsString();
         String msg = obj.get("message").getAsString();
         var dataNode = obj.get("data");
-        com.google.gson.JsonObject data = (dataNode != null && !dataNode.isJsonNull())
-                ? dataNode.getAsJsonObject() : null;
+        JsonObject data = (dataNode != null && !dataNode.isJsonNull()) ? dataNode.getAsJsonObject() : null;
 
         if ("SUCCESS".equals(status)) {
-            System.out.println("✅ " + msg);
+            out("✅ " + msg);
             if (data != null) {
-                if (data.has("tasks")) {
-                    printTasks(data);   // <-- show tasks nicely
+                if (data.has("tasks") && data.get("tasks").isJsonArray()) {
+                    printTasks(data);
+                } else if (data.has("boards") && data.get("boards").isJsonArray()) {
+                    printBoards(data);
                 } else {
-                    if (data.has("boardId")) System.out.println("Board: " + data.get("boardId").getAsString());
-                    if (data.has("taskId")) System.out.println("Task:  " + data.get("taskId").getAsString());
-                    if (data.has("count")) System.out.println("Count: " + data.get("count").getAsInt());
+                    if (data.has("boardId")) out("Board: " + data.get("boardId").getAsString());
+                    if (data.has("taskId"))  out("Task:  " + data.get("taskId").getAsString());
+                    if (data.has("count"))   out("Count: " + data.get("count").getAsInt());
                 }
             }
         } else {
             String code = obj.get("code").getAsString();
-            System.out.println("❌ " + code + " — " + msg);
+            out("❌ " + code + " — " + msg);
         }
     }
 
-    private void printTasks(com.google.gson.JsonObject data) {
-        var arr = data.getAsJsonArray("tasks");
+    private void printTasks(JsonObject data) {
+        JsonArray arr = data.getAsJsonArray("tasks");
         String boardId = data.has("boardId") ? data.get("boardId").getAsString() : "(unknown)";
         int count = data.has("count") ? data.get("count").getAsInt() : arr.size();
 
-        System.out.println("Tasks for board " + boardId + " (" + count + "):");
+        out("Tasks for board " + boardId + " (" + count + "):");
         for (int i = 0; i < arr.size(); i++) {
             var t = arr.get(i).getAsJsonObject();
             String id = t.has("id") ? t.get("id").getAsString() : "-";
             String title = t.has("title") ? t.get("title").getAsString() : "-";
             String prio = t.has("priority") ? t.get("priority").getAsString() : "-";
             String stat = t.has("status") ? t.get("status").getAsString() : "-";
-            System.out.println("  • " + id + " | " + title + " [" + prio + ", " + stat + "]");
+            out("  • " + id + " | " + title + " [" + prio + ", " + stat + "]");
         }
     }
 
+    private void printBoards(JsonObject data) {
+        JsonArray arr = data.getAsJsonArray("boards");
+        int count = data.has("count") ? data.get("count").getAsInt() : arr.size();
 
+        out("Boards (" + count + "):");
+        for (int i = 0; i < arr.size(); i++) {
+            var b = arr.get(i).getAsJsonObject();
+            String id = b.has("id") ? b.get("id").getAsString() : "-";
+            String name = b.has("name") ? b.get("name").getAsString() : "-";
+            String owner = b.has("owner") ? b.get("owner").getAsString() : "-";
+            long ts = b.has("createdAt") ? b.get("createdAt").getAsLong() : 0L;
+            out("  • " + id + " | " + name + " | owner=" + owner + " | createdAt=" + ts);
+        }
+    }
+
+    private static void out(String s) { System.out.println(s); }
 }

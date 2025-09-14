@@ -1,15 +1,16 @@
 package ap.todo.server;
 
+import ap.todo.server.model.Board;
 import ap.todo.server.service.BoardService;
+import ap.todo.server.service.TaskService;
 import ap.todo.server.service.UserService;
 import com.google.gson.Gson;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.List;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -17,27 +18,31 @@ public class ProtocolRouter {
     private final UdpNotifier udp;
     private final UserService us;
     private final BoardService bs;
-    private final Gson gson = new Gson();
-    private long seq = 0L;
-    private final ConcurrentMap<String, List<JsonObject>> tasksByBoard = new ConcurrentHashMap<>();
+    private final TaskService ts;
 
-    public ProtocolRouter(UdpNotifier udp, UserService us, BoardService bs) {
+    private final Gson gson = new Gson();
+
+    public ProtocolRouter(UdpNotifier udp, UserService us, BoardService bs, TaskService ts) {
         this.udp = udp;
         this.us = us;
         this.bs = bs;
+        this.ts = ts;
     }
+
 
     public String handle(String line, Socket tcpSocket) {
         try {
             JsonObject req = gson.fromJson(line, JsonObject.class);
             String action = req.has("action") ? req.get("action").getAsString() : "UNKNOWN";
-            String requestId = req.has("requestId") ? req.get("requestId").getAsString() : java.util.UUID.randomUUID().toString();
+            String requestId = req.has("requestId") ? req.get("requestId").getAsString() : UUID.randomUUID().toString();
             JsonObject data = req.has("data") && req.get("data").isJsonObject() ? req.get("data").getAsJsonObject() : new JsonObject();
 
             switch (action) {
+
+                // ---------------- USERS ----------------
                 case "REGISTER" -> {
-                    String u = data.has("username") ? data.get("username").getAsString() : null;
-                    String p = data.has("password") ? data.get("password").getAsString() : null;
+                    String u = str(data, "username");
+                    String p = str(data, "password");
                     try {
                         var user = us.register(u, p);
                         JsonObject payload = new JsonObject();
@@ -52,102 +57,237 @@ public class ProtocolRouter {
                     }
                 }
                 case "LOGIN" -> {
-                    String u = data.has("username") ? data.get("username").getAsString() : null;
-                    String p = data.has("password") ? data.get("password").getAsString() : null;
-                    boolean ok = us.verifyLogin(u, p);
-                    if (!ok) return err(requestId, "unauthorized", "invalid_credentials");
+                    String u = str(data, "username");
+                    String p = str(data, "password");
+                    boolean pass = us.verifyLogin(u, p);
+                    if (!pass) return err(requestId, "unauthorized", "invalid_credentials");
 
                     JsonObject payload = new JsonObject();
-                    payload.addProperty("token", "demo-token"); // you can later replace with real JWT
+                    payload.addProperty("token", "demo-token"); // placeholder until real JWT
                     payload.addProperty("username", u);
                     return ok(requestId, payload);
                 }
-                case "CREATE_BOARD" -> {
-                    String name = data.has("boardName") ? data.get("boardName").getAsString() : "untitled";
-                    String boardId = "b-" + java.util.UUID.randomUUID();   // ← فقط همین
-                    long now = System.currentTimeMillis();
-
-                    com.google.gson.JsonObject payload = new com.google.gson.JsonObject();
-                    payload.addProperty("boardId", boardId);
-                    payload.addProperty("name", name);
-                    payload.addProperty("createdAt", now);
+                case "LOGOUT" -> {
+                    // No server session yet—just return success
+                    JsonObject payload = new JsonObject();
+                    payload.addProperty("ok", true);
                     return ok(requestId, payload);
                 }
+
+                // ---------------- BOARDS ----------------
+                case "CREATE_BOARD" -> {
+                    String owner = requireUsername(req, data);
+                    String name = data.has("boardName") ? data.get("boardName").getAsString() : "untitled";
+                    try {
+                        Board b = bs.createBoard(owner, name);
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("boardId", b.id);
+                        payload.addProperty("name", b.name);
+                        payload.addProperty("owner", b.owner);
+                        payload.addProperty("createdAt", String.valueOf(b.createdAt));
+                        return ok(requestId, payload);
+                    } catch (IllegalArgumentException ex) {
+                        return err(requestId, "validation_error", ex.getMessage());
+                    }
+                }
+                case "LIST_BOARDS" -> {
+                    String user = requireUsername(req, data);
+                    List<Board> boards = bs.listBoardsFor(user);
+
+                    JsonArray arr = new JsonArray();
+                    for (Board b : boards) {
+                        JsonObject o = new JsonObject();
+                        o.addProperty("id", b.id);
+                        o.addProperty("name", b.name);
+                        o.addProperty("owner", b.owner);
+                        o.addProperty("createdAt", b.createdAt.toEpochMilli());
+                        arr.add(o);
+                    }
+                    JsonObject payload = new JsonObject();
+                    payload.add("boards", arr);
+                    payload.addProperty("count", arr.size());
+                    return ok(requestId, payload);
+                }
+                case "ADD_USER_TO_BOARD" -> {
+                    String caller = requireUsername(req, data); // now this is correct
+                    String boardId = str(data, "boardId");
+                    String targetUser = str(data, "targetUsername");
+                    try {
+                        if (boardId == null || boardId.isBlank())
+                            return err(requestId, "validation_error", "board_id_required");
+                        if (targetUser == null || targetUser.isBlank())
+                            return err(requestId, "validation_error", "username_required");
+                        boolean added = bs.addMember(boardId, targetUser);
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("added", added);
+                        return ok(requestId, payload);
+                    } catch (NoSuchElementException ex) {
+                        return err(requestId, "not_found", ex.getMessage());
+                    } catch (IllegalArgumentException ex) {
+                        return err(requestId, "validation_error", ex.getMessage());
+                    }
+                }
                 case "VIEW_BOARD" -> {
-                    String boardId = data.has("boardId") ? data.get("boardId").getAsString() : "b-demo";
+                    String user = requireUsername(req, data);
+                    String boardId = str(data, "boardId");
                     int udpPort = data.has("udpPort") ? data.get("udpPort").getAsInt() : 0;
+
+                    if (boardId == null || boardId.isBlank())
+                        return err(requestId, "validation_error", "board_id_required");
+                    if (udpPort <= 0) return err(requestId, "validation_error", "invalid_udp_port");
+                    if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
+
                     var addr = new InetSocketAddress(tcpSocket.getInetAddress(), udpPort);
                     udp.subscribe(boardId, addr);
+
                     JsonObject payload = new JsonObject();
                     payload.addProperty("boardId", boardId);
                     payload.addProperty("subscribedUdp", udpPort);
                     return ok(requestId, payload);
                 }
+
+                // ---------------- TASKS (in-memory) ----------------
                 case "ADD_TASK" -> {
-                    String boardId = data.has("boardId") ? data.get("boardId").getAsString() : "b-demo";
-                    String title = data.has("title") ? data.get("title").getAsString() : "";
-                    String desc = data.has("description") ? data.get("description").getAsString() : "";
-                    String prio = data.has("priority") ? data.get("priority").getAsString() : "MEDIUM";
+                    String boardId = str(data, "boardId");
+                    if (boardId == null || boardId.isBlank()) return err(requestId, "validation_error", "board_id_required");
+                    if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
 
-                    // build a task object
-                    String taskId = "t-" + (++seq);
-                    JsonObject task = new JsonObject();
-                    task.addProperty("id", taskId);
-                    task.addProperty("boardId", boardId);
-                    task.addProperty("title", title);
-                    task.addProperty("description", desc);
-                    task.addProperty("priority", prio);
-                    task.addProperty("status", "todo");
-                    task.addProperty("createdAt", System.currentTimeMillis());
+                    String title = str(data, "title");
+                    String desc  = str(data, "description");
+                    String prio  = str(data, "priority");
+                    try {
+                        var t = ts.add(boardId, title, desc, prio);
 
-                    // save into in-memory list
-                    List<JsonObject> list = tasksByBoard.get(boardId);
-                    if (list == null) {
-                        List<JsonObject> tmp = Collections.synchronizedList(new ArrayList<>());
-                        List<JsonObject> prev = tasksByBoard.putIfAbsent(boardId, tmp);
-                        list = (prev != null) ? prev : tmp;
+                        // push
+                        JsonObject udpMsg = new JsonObject();
+                        udpMsg.addProperty("type", "BOARD_UPDATED");
+                        udpMsg.addProperty("event", "TASK_ADDED");
+                        udpMsg.addProperty("boardId", boardId);
+                        udpMsg.addProperty("taskId", t.id);
+                        udpMsg.addProperty("at", System.currentTimeMillis() / 1000);
+                        udp.notifyBoard(boardId, gson.toJson(udpMsg));
+
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("taskId", t.id);
+                        payload.addProperty("boardId", t.boardId);
+                        return ok(requestId, payload);
+                    } catch (IllegalArgumentException ex) {
+                        return err(requestId, "validation_error", ex.getMessage());
                     }
-                    list.add(task);
-
-                    // send UDP push
-                    JsonObject udpMsg = new JsonObject();
-                    udpMsg.addProperty("type", "BOARD_UPDATED");
-                    udpMsg.addProperty("event", "TASK_ADDED");
-                    udpMsg.addProperty("boardId", boardId);
-                    udpMsg.addProperty("seq", seq);
-                    udpMsg.addProperty("at", System.currentTimeMillis() / 1000);
-                    udp.notifyBoard(boardId, gson.toJson(udpMsg));
-
-                    // TCP response
-                    JsonObject payload = new JsonObject();
-                    payload.addProperty("taskId", taskId);
-                    payload.addProperty("boardId", boardId);
-                    return ok(requestId, payload);
                 }
 
                 case "LIST_TASKS" -> {
-                    String boardId = data.has("boardId") ? data.get("boardId").getAsString() : "b-demo";
-                    List<JsonObject> list = tasksByBoard.getOrDefault(boardId, List.of());
+                    String boardId = str(data, "boardId");
+                    if (boardId == null || boardId.isBlank()) return err(requestId, "validation_error", "board_id_required");
+                    if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
 
-                    // Build response array
+                    var tasks = ts.list(boardId);
                     var arr = new com.google.gson.JsonArray();
-                    synchronized (list) { // list may be synchronizedList
-                        for (JsonObject t : list) arr.add(t);
+                    for (var t : tasks) {
+                        JsonObject o = new JsonObject();
+                        o.addProperty("id", t.id);
+                        o.addProperty("boardId", t.boardId);
+                        o.addProperty("title", t.title);
+                        o.addProperty("description", t.description);
+                        o.addProperty("priority", t.priority);
+                        o.addProperty("status", t.status);
+                        o.addProperty("createdAt", t.createdAt.toEpochMilli());
+                        arr.add(o);
                     }
-
                     JsonObject payload = new JsonObject();
                     payload.add("tasks", arr);
                     payload.addProperty("count", arr.size());
                     payload.addProperty("boardId", boardId);
                     return ok(requestId, payload);
                 }
+
+                case "UPDATE_TASK_STATUS" -> {
+                    String taskId = str(data, "taskId");
+                    String newStatus = str(data, "newStatus");
+                    try {
+                        ts.updateStatus(taskId, newStatus);
+                        String boardId = ts.boardOf(taskId);
+
+                        if (boardId != null) {
+                            JsonObject udpMsg = new JsonObject();
+                            udpMsg.addProperty("type", "BOARD_UPDATED");
+                            udpMsg.addProperty("event", "TASK_STATUS_UPDATED");
+                            udpMsg.addProperty("boardId", boardId);
+                            udpMsg.addProperty("taskId", taskId);
+                            udpMsg.addProperty("status", newStatus);
+                            udpMsg.addProperty("at", System.currentTimeMillis() / 1000);
+                            udp.notifyBoard(boardId, gson.toJson(udpMsg));
+                        }
+
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("taskId", taskId);
+                        payload.addProperty("status", newStatus);
+                        return ok(requestId, payload);
+                    } catch (IllegalArgumentException ex) {
+                        return err(requestId, "validation_error", ex.getMessage());
+                    } catch (java.util.NoSuchElementException ex) {
+                        return err(requestId, "not_found", ex.getMessage());
+                    }
+                }
+
+                case "DELETE_TASK" -> {
+                    String taskId = str(data, "taskId");
+                    try {
+                        String boardId = ts.boardOf(taskId);
+                        ts.delete(taskId);
+
+                        if (boardId != null) {
+                            JsonObject udpMsg = new JsonObject();
+                            udpMsg.addProperty("type", "BOARD_UPDATED");
+                            udpMsg.addProperty("event", "TASK_DELETED");
+                            udpMsg.addProperty("boardId", boardId);
+                            udpMsg.addProperty("taskId", taskId);
+                            udpMsg.addProperty("at", System.currentTimeMillis() / 1000);
+                            udp.notifyBoard(boardId, gson.toJson(udpMsg));
+                        }
+
+                        JsonObject payload = new JsonObject();
+                        payload.addProperty("taskId", taskId);
+                        payload.addProperty("deleted", true);
+                        return ok(requestId, payload);
+                    } catch (IllegalArgumentException ex) {
+                        return err(requestId, "validation_error", ex.getMessage());
+                    } catch (java.util.NoSuchElementException ex) {
+                        return err(requestId, "not_found", ex.getMessage());
+                    }
+                }
+
+
+                // ---------------- DEFAULT ----------------
                 default -> {
                     return err(requestId, "validation_error", "unknown_action");
                 }
             }
         } catch (Exception e) {
-            return err(java.util.UUID.randomUUID().toString(), "server_error", e.toString());
+            return err(UUID.randomUUID().toString(), "server_error", e.toString());
         }
+    }
+
+    // ---------- helpers ----------
+    private static String str(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
+        return obj.get(key).getAsString();
+    }
+
+    private String requireUsername(JsonObject req, JsonObject data) {
+        if (data != null && data.has("username")) {
+            String u = data.get("username").getAsString();
+            if (u != null && !u.isBlank()) return u.trim();
+        }
+        if (req != null && req.has("username")) {
+            String u = req.get("username").getAsString();
+            if (u != null && !u.isBlank()) return u.trim();
+        }
+        throw new SecurityException("unauthorized");
+    }
+
+    private static boolean isValidStatus(String s) {
+        return "todo".equalsIgnoreCase(s) || "inProgress".equalsIgnoreCase(s) || "done".equalsIgnoreCase(s);
     }
 
     private String ok(String reqId, JsonObject data) {
@@ -156,7 +296,7 @@ public class ProtocolRouter {
         x.addProperty("status", "SUCCESS");
         x.addProperty("message", "ok");
         x.addProperty("code", "ok");
-        x.add("data", data);
+        x.add("data", data != null ? data : new JsonObject());
         return gson.toJson(x);
     }
 
@@ -168,11 +308,5 @@ public class ProtocolRouter {
         x.addProperty("code", code);
         x.add("data", null);
         return gson.toJson(x);
-    }
-
-    private JsonObject msg(String k, String v) {
-        JsonObject o = new JsonObject();
-        o.addProperty(k, v);
-        return o;
     }
 }

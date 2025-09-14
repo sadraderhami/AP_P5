@@ -17,7 +17,9 @@ public class BoardService {
         this.repo = repo;
     }
 
-    /** List boards where the user is owner OR member, sorted by createdAt asc (stable). */
+    /**
+     * List boards where the user is owner OR member, sorted by createdAt asc (stable).
+     */
     public List<Board> listFor(String username) {
         String u = safeTrim(username);
         if (u == null || u.isEmpty()) return List.of();
@@ -28,7 +30,9 @@ public class BoardService {
                 .collect(Collectors.toList());
     }
 
-    /** Get a board or throw not_found. */
+    /**
+     * Get a board or throw not_found.
+     */
     public Board get(String boardId) {
         Board b = repo.findById(boardId);
         if (b == null) throw new NoSuchElementException("board_not_found");
