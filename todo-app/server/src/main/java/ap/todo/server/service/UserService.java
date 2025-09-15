@@ -1,8 +1,11 @@
 package ap.todo.server.service;
 
+import ap.todo.server.model.Board;
 import ap.todo.server.model.User;
 import ap.todo.server.repo.UserFileRepo;
 import ap.todo.server.security.Hasher;
+
+import java.util.NoSuchElementException;
 
 public class UserService {
     private final UserFileRepo repo;
@@ -27,6 +30,7 @@ public class UserService {
                 Hasher.b64(hash),
                 System.currentTimeMillis()
         );
+        u.openToCollaboration = false;
         repo.save(u);
         return u;
     }
@@ -39,5 +43,17 @@ public class UserService {
         byte[] expected = Hasher.fromB64(u.hashB64);
         byte[] actual = Hasher.sha256(salt, password.toCharArray());
         return Hasher.slowEquals(expected, actual);
+    }
+    public void setOpenToCollaboration(String username, boolean open) {
+        User u = repo.findByUsername(username);
+        if (u == null) throw new NoSuchElementException("user_not_found");
+        u.openToCollaboration = open;
+        repo.replace(u); // assumes your repo has replace(...) like BoardFileRepo
+    }
+    public User findById(String userId) {
+        return repo.findById(userId);
+    }
+    public User findByUsername(String username) {
+        return repo.findByUsername(username);
     }
 }

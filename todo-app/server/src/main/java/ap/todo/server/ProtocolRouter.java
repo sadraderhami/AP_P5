@@ -73,6 +73,22 @@ public class ProtocolRouter {
                     payload.addProperty("ok", true);
                     return ok(requestId, payload);
                 }
+                case "SET_OPEN_COLLAB" -> {
+                    String caller = requireUsername(req, data);
+                    Boolean open = data.has("open") ? data.get("open").getAsBoolean() : null;
+                    if (open == null) return err(requestId, "validation_error", "open_required");
+
+                    try {
+                        us.setOpenToCollaboration(caller, open);
+                        com.google.gson.JsonObject payload = new com.google.gson.JsonObject();
+                        payload.addProperty("username", caller);
+                        payload.addProperty("openToCollaboration", open);
+                        return ok(requestId, payload);
+                    } catch (java.util.NoSuchElementException e) {
+                        return err(requestId, "not_found", e.getMessage());
+                    }
+                }
+
 
                 // ---------------- BOARDS ----------------
                 case "CREATE_BOARD" -> {
@@ -112,6 +128,9 @@ public class ProtocolRouter {
                     String caller = requireUsername(req, data); // now this is correct
                     String boardId = str(data, "boardId");
                     String targetUser = str(data, "targetUsername");
+                    if (!isOwner(caller, boardId)) return err(requestId, "forbidden", "you_are_not_the_owner");
+                    if (!isOpenToCollab(targetUser)) return err(requestId, "forbidden", "target_is_not_open_to_collaborate");
+
                     try {
                         if (boardId == null || boardId.isBlank())
                             return err(requestId, "validation_error", "board_id_required");
@@ -130,6 +149,7 @@ public class ProtocolRouter {
                 case "VIEW_BOARD" -> {
                     String user = requireUsername(req, data);
                     String boardId = str(data, "boardId");
+                    if (!isMemberOrOwner(user, boardId)) return err(requestId, "forbidden", "not_a_member");
                     int udpPort = data.has("udpPort") ? data.get("udpPort").getAsInt() : 0;
 
                     if (boardId == null || boardId.isBlank())
@@ -149,12 +169,13 @@ public class ProtocolRouter {
                 // ---------------- TASKS (in-memory) ----------------
                 case "ADD_TASK" -> {
                     String boardId = str(data, "boardId");
-                    if (boardId == null || boardId.isBlank()) return err(requestId, "validation_error", "board_id_required");
+                    if (boardId == null || boardId.isBlank())
+                        return err(requestId, "validation_error", "board_id_required");
                     if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
 
                     String title = str(data, "title");
-                    String desc  = str(data, "description");
-                    String prio  = str(data, "priority");
+                    String desc = str(data, "description");
+                    String prio = str(data, "priority");
                     try {
                         var t = ts.add(boardId, title, desc, prio);
 
@@ -178,7 +199,8 @@ public class ProtocolRouter {
 
                 case "LIST_TASKS" -> {
                     String boardId = str(data, "boardId");
-                    if (boardId == null || boardId.isBlank()) return err(requestId, "validation_error", "board_id_required");
+                    if (boardId == null || boardId.isBlank())
+                        return err(requestId, "validation_error", "board_id_required");
                     if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
 
                     var tasks = ts.list(boardId);
@@ -268,6 +290,7 @@ public class ProtocolRouter {
         }
     }
 
+
     // ---------- helpers ----------
     private static String str(JsonObject obj, String key) {
         if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) return null;
@@ -309,4 +332,24 @@ public class ProtocolRouter {
         x.add("data", null);
         return gson.toJson(x);
     }
+
+    private boolean isOwner(String user, String bId) {
+        var b = bs.findById(bId);
+        return b != null && user != null && user.equalsIgnoreCase(b.owner);
+    }
+
+    private boolean isMemberOrOwner(String u, String bId) {
+        var b = bs.findById(bId);
+        return b != null && (u.equalsIgnoreCase(b.owner) || (b.members != null && b.members.contains(u)));
+    }
+
+    private boolean isOpenToCollab(String userId) {
+        var u = us.findById(userId);
+        return u != null && u.openToCollaboration;
+    }
+//    private boolean canAddUserToBoard(String boardId, String username) {
+//        var b = bs.findById(boardId);
+//        var u = us.findByUsername(username);
+//        if (isOwner())
+//    }
 }

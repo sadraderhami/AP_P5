@@ -6,6 +6,7 @@ public class User {
     public String saltB64;
     public String hashB64;
     public long createdAt;
+    public boolean openToCollaboration;
 
     public User() {
     }

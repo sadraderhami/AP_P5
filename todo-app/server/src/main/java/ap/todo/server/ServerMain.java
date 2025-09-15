@@ -18,7 +18,7 @@ public class ServerMain {
         ExecutorService pool = Executors.newFixedThreadPool(64);
         UdpNotifier udp = new UdpNotifier();
 
-        var repo = new UserFileRepo("data/users.json");      // ← file path
+        var repo = new UserFileRepo("data/users.json");
         var userService = new UserService(repo);
 
         var repo2 = new BoardFileRepo("data/boards.json");
@@ -27,6 +27,7 @@ public class ServerMain {
         var taskRepo = new TaskFileRepo("data/tasks.json");
         var taskService = new TaskService(taskRepo);
 
+
         ProtocolRouter router = new ProtocolRouter(udp, userService, boardService, taskService);
 
         try (ServerSocket server = new ServerSocket(tcpPort)) {
@@ -34,6 +35,7 @@ public class ServerMain {
             while (true) {
                 Socket s = server.accept();
                 pool.submit(new ClientHandler(s, router));
+
             }
         } catch (Exception e) {
             e.printStackTrace();

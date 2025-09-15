@@ -36,6 +36,7 @@ public class UdpNotifier {
             }
         }
         set.add(addr);
+        System.out.println("[UDP] subscribed " + addr + " to " + boardId);
     }
 
     public void unsubscribeAll(SocketAddress addr) {
@@ -49,8 +50,11 @@ public class UdpNotifier {
             try {
                 DatagramPacket p = new DatagramPacket(buf, buf.length, (InetSocketAddress) a);
                 socket.send(p);
-            } catch (Exception ignore) {
+            } catch (Exception e) {
+                System.out.println("[UDP] send failed to " + a + ": " + e);
             }
         }
+        System.out.println("[UDP] sent to " + targets.size() + " subscriber(s) of " + boardId + ": " + json);
+
     }
 }

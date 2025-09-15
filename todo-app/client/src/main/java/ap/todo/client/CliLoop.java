@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Scanner;
 
@@ -17,7 +19,8 @@ public class CliLoop {
     private String viewingBoardId = null;
 
     public CliLoop(TcpClient t, UdpListener u) {
-        this.tcp = t; this.udp = u;
+        this.tcp = t;
+        this.udp = u;
     }
 
     public void run() throws Exception {
@@ -25,6 +28,7 @@ public class CliLoop {
         System.out.println("Commands:");
         System.out.println("  register <user> <pass>");
         System.out.println("  login <user> <pass>");
+        System.out.println("  set_open_collab <on|off>");
         System.out.println("  logout");
         System.out.println("  create_board <name>");
         System.out.println("  list_boards");
@@ -42,27 +46,37 @@ public class CliLoop {
             if (line.isEmpty()) continue;
             if (line.equalsIgnoreCase("exit")) break;
 
-            String[] parts = line.split("\\s+", 3);
+            List<String> parts = tokenize(line);
+            if (parts.isEmpty()) continue;
+            String cmd = parts.get(0);
 
             JsonObject req = new JsonObject();
             req.addProperty("requestId", java.util.UUID.randomUUID().toString());
 
             try {
-                switch (parts[0]) {
+                switch (cmd) {
                     case "register" -> {
-                        if (parts.length < 3) { out("usage: register <user> <pass>"); continue; }
+                        if (!requireLoggedOut()) continue;
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: register <user> <pass>");
+                            continue;
+                        }
                         req.addProperty("action", "REGISTER");
                         JsonObject d = new JsonObject();
-                        d.addProperty("username", parts[1]);
-                        d.addProperty("password", parts[2]);
+                        d.addProperty("username", parts.get(1));
+                        d.addProperty("password", parts.get(2));
                         req.add("data", d);
                     }
                     case "login" -> {
-                        if (parts.length < 3) { out("usage: login <user> <pass>"); continue; }
+                        if (!requireLoggedOut()) continue;
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: login <user> <pass>");
+                            continue;
+                        }
                         req.addProperty("action", "LOGIN");
                         JsonObject d = new JsonObject();
-                        d.addProperty("username", parts[1]);
-                        d.addProperty("password", parts[2]);
+                        d.addProperty("username", parts.get(1));
+                        d.addProperty("password", parts.get(2));
                         req.add("data", d);
                     }
                     case "logout" -> {
@@ -70,14 +84,41 @@ public class CliLoop {
                         req.add("data", new JsonObject());
                         // local state cleanup after success below
                     }
+                    case "set_open_collab" -> {
+                        if (!requireLoggedIn()) continue;
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: set_open_collab <on|off>");
+                            continue;
+                        }
+                        boolean open;
+                        String v = parts.get(1).toLowerCase();
+                        if ("on".equals(v) || "true".equals(v)) open = true;
+                        else if ("off".equals(v) || "false".equals(v)) open = false;
+                        else {
+                            out("usage: set_open_collab <on|off>");
+                            continue;
+                        }
+
+                        req.addProperty("requestId", java.util.UUID.randomUUID().toString());
+                        req.addProperty("action", "SET_OPEN_COLLAB");
+                        req.addProperty("token", token);
+                        JsonObject d = new JsonObject();
+                        d.addProperty("username", currentUser); // who is toggling
+                        d.addProperty("open", open);
+                        req.add("data", d);
+                    }
+
                     case "create_board" -> {
                         if (!requireLoggedIn()) continue;
-                        if (parts.length < 2) { out("usage: create_board <name>"); continue; }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: create_board <name>");
+                            continue;
+                        }
                         req.addProperty("action", "CREATE_BOARD");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
                         d.addProperty("username", currentUser);
-                        d.addProperty("boardName", parts[1]);
+                        d.addProperty("boardName", parts.get(1));
                         req.add("data", d);
                     }
                     case "list_boards" -> {
@@ -90,19 +131,25 @@ public class CliLoop {
                     }
                     case "add_user_to_board" -> {
                         if (!requireLoggedIn()) continue;
-                        if (parts.length < 3) { out("usage: add_user_to_board <boardId> <username>"); continue; }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: add_user_to_board <boardId> <username>");
+                            continue;
+                        }
                         req.addProperty("action", "ADD_USER_TO_BOARD");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
                         d.addProperty("username", currentUser);  // caller (not used on server yet)
-                        d.addProperty("boardId", parts[1]);
-                        d.addProperty("targetUsername", parts[2]);     // target username (server expects key = "username")
+                        d.addProperty("boardId", parts.get(1));
+                        d.addProperty("targetUsername", parts.get(2));     // target username (server expects key = "username")
                         req.add("data", d);
                     }
                     case "view_board" -> {
                         if (!requireLoggedIn()) continue;
-                        if (parts.length < 2) { out("usage: view_board <boardId>"); continue; }
-                        viewingBoardId = parts[1];
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: view_board <boardId>");
+                            continue;
+                        }
+                        viewingBoardId = parts.get(1);
                         req.addProperty("action", "VIEW_BOARD");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
@@ -112,12 +159,18 @@ public class CliLoop {
                         req.add("data", d);
                     }
                     case "add_task" -> {
-                        if (viewingBoardId == null) { out("view a board first: view_board <boardId>"); continue; }
-                        if (parts.length < 3) { out("usage: add_task \"title;desc\" <PRIORITY>"); continue; }
-                        String prio = parts[2];
-                        String[] td = parts[1].split(";", 2);
+                        if (viewingBoardId == null) {
+                            out("view a board first: view_board <boardId>");
+                            continue;
+                        }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: add_task \"title;desc\" <PRIORITY>");
+                            continue;
+                        }
+                        String prio = parts.get(2);
+                        String[] td = parts.get(1).split(";", 2);
                         String title = td[0];
-                        String desc  = (td.length > 1 ? td[1] : "");
+                        String desc = (td.length > 1 ? td[1] : "");
                         req.addProperty("action", "ADD_TASK");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
@@ -128,7 +181,10 @@ public class CliLoop {
                         req.add("data", d);
                     }
                     case "list_tasks" -> {
-                        if (viewingBoardId == null) { out("view a board first: view_board <boardId>"); continue; }
+                        if (viewingBoardId == null) {
+                            out("view a board first: view_board <boardId>");
+                            continue;
+                        }
                         req.addProperty("action", "LIST_TASKS");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
@@ -136,20 +192,26 @@ public class CliLoop {
                         req.add("data", d);
                     }
                     case "update_task_status" -> {
-                        if (parts.length < 3) { out("usage: update_task_status <taskId> <todo|inProgress|done>"); continue; }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: update_task_status <taskId> <todo|inProgress|done>");
+                            continue;
+                        }
                         req.addProperty("action", "UPDATE_TASK_STATUS");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
-                        d.addProperty("taskId", parts[1]);
-                        d.addProperty("newStatus", parts[2]);
+                        d.addProperty("taskId", parts.get(1));
+                        d.addProperty("newStatus", parts.get(2));
                         req.add("data", d);
                     }
                     case "delete_task" -> {
-                        if (parts.length < 2) { out("usage: delete_task <taskId>"); continue; }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: delete_task <taskId>");
+                            continue;
+                        }
                         req.addProperty("action", "DELETE_TASK");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
-                        d.addProperty("taskId", parts[1]);
+                        d.addProperty("taskId", parts.get(1));
                         req.add("data", d);
                     }
                     default -> {
@@ -177,7 +239,8 @@ public class CliLoop {
                             if (u != null) currentUser = u.toString();
                             out("Logged in as " + currentUser);
                         }
-                    } catch (Exception ignore) {}
+                    } catch (Exception ignore) {
+                    }
                 } else if ("LOGOUT".equals(action)) {
                     token = null;
                     currentUser = null;
@@ -186,7 +249,7 @@ public class CliLoop {
                 }
 
             } catch (ArrayIndexOutOfBoundsException e) {
-                out("invalid arguments for command: " + parts[0]);
+                out("invalid arguments for command: " + cmd);
             } catch (Exception e) {
                 out("client error: " + e.getMessage());
             }
@@ -200,6 +263,15 @@ public class CliLoop {
         }
         return true;
     }
+
+    private boolean requireLoggedOut() {
+        if (currentUser != null) {
+            out("already logged in as " + currentUser + " — use logout first");
+            return false;
+        }
+        return true;
+    }
+
 
     private void printResponse(String respStr) {
         var obj = gson.fromJson(respStr, JsonObject.class);
@@ -217,8 +289,8 @@ public class CliLoop {
                     printBoards(data);
                 } else {
                     if (data.has("boardId")) out("Board: " + data.get("boardId").getAsString());
-                    if (data.has("taskId"))  out("Task:  " + data.get("taskId").getAsString());
-                    if (data.has("count"))   out("Count: " + data.get("count").getAsInt());
+                    if (data.has("taskId")) out("Task:  " + data.get("taskId").getAsString());
+                    if (data.has("count")) out("Count: " + data.get("count").getAsInt());
                 }
             }
         } else {
@@ -258,5 +330,140 @@ public class CliLoop {
         }
     }
 
-    private static void out(String s) { System.out.println(s); }
+    private static void out(String s) {
+        System.out.println(s);
+    }
+
+    private static List<String> tokenize(String line) {
+        ArrayList<String> out = new ArrayList<>();
+        if (line == null) return out;
+
+        boolean inQuotes = false;
+        boolean esc = false;
+        StringBuilder cur = new StringBuilder();
+
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (esc) {
+                cur.append(c);
+                esc = false;
+                continue;
+            }
+            if (c == '\\') {
+                esc = true;
+                continue;
+            }           // supports escaping \" \  ;  space
+            if (c == '"') {
+                inQuotes = !inQuotes;
+                continue;
+            } // drop the quotes
+            if (Character.isWhitespace(c) && !inQuotes) {
+                if (cur.length() > 0) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                }
+                continue;
+            }
+            cur.append(c);
+        }
+        if (cur.length() > 0) out.add(cur.toString());
+        return out;
+    }
+
+    private static String[] splitTitleDesc(String s) {
+        StringBuilder title = new StringBuilder();
+        StringBuilder desc = new StringBuilder();
+        boolean inDesc = false, esc = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (esc) {
+                (inDesc ? desc : title).append(c);
+                esc = false;
+                continue;
+            }
+            if (c == '\\') {
+                esc = true;
+                continue;
+            }
+            if (c == ';' && !inDesc) {
+                inDesc = true;
+                continue;
+            }
+            (inDesc ? desc : title).append(c);
+        }
+        return new String[]{title.toString(), desc.toString()};
+    }
+
+    private static boolean isValidCmdArgs(String cmd, java.util.List<String> tokens) {
+        if (cmd == null || tokens == null || tokens.isEmpty()) return false;
+        int n = tokens.size();
+
+        switch (cmd) {
+            case "register":
+            case "login":
+                // register <user> <pass>, login <user> <pass>
+                return n == 3 && !tokens.get(1).isBlank() && !tokens.get(2).isBlank();
+            case "logout":
+            case "list_boards":
+            case "list_tasks":
+            case "exit":
+                // no extra args
+                return n == 1;
+            case "set_open_collab":
+                return n == 2;
+            case "create_board":
+                // create_board <name>
+                return n == 2 && !tokens.get(1).isBlank();
+
+            case "add_user_to_board":
+                // add_user_to_board <boardId> <username>
+                return n == 3 && !tokens.get(1).isBlank() && !tokens.get(2).isBlank();
+
+            case "view_board":
+                // view_board <boardId>
+                return n == 2 && !tokens.get(1).isBlank();
+
+            case "add_task": {
+                // add_task "title;desc" <PRIORITY>
+                if (n != 3) return false;
+                String td = tokens.get(1);
+                if (td == null) return false;
+                String prio = tokens.get(2);
+                // allow missing ';' -> desc=""
+                int sep = td.indexOf(";");
+                String title = (sep >= 0) ? td.substring(0, sep) : td;
+                return !title.trim().isEmpty() && isValidPriority(prio);
+            }
+
+            case "update_task_status":
+                // update_task_status <taskId> <todo|inProgress|done>
+                return n == 3 && !tokens.get(1).isBlank() && isValidStatus(tokens.get(2));
+
+            case "delete_task":
+                // delete_task <taskId>
+                return n == 2 && !tokens.get(1).isBlank();
+
+            default:
+                return false;
+        }
+    }
+
+    // ---------- helpers ----------
+    private static boolean isValidPriority(String s) {
+        return s != null && (
+                s.equalsIgnoreCase("LOW") ||
+                        s.equalsIgnoreCase("MEDIUM") ||
+                        s.equalsIgnoreCase("HIGH")
+        );
+    }
+
+    private static boolean isValidStatus(String s) {
+        return s != null && (
+                s.equalsIgnoreCase("todo") ||
+                        s.equalsIgnoreCase("inProgress") ||
+                        s.equalsIgnoreCase("done")
+        );
+    }
+
+
 }

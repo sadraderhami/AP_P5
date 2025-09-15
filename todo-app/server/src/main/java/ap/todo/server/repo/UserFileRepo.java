@@ -1,5 +1,6 @@
 package ap.todo.server.repo;
 
+import ap.todo.server.model.Board;
 import ap.todo.server.model.User;
 import com.google.gson.reflect.TypeToken;
 import com.google.gson.Gson;
@@ -36,6 +37,38 @@ public class UserFileRepo {
             return null;
         } finally {
             lock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Find a board by id or return null.
+     */
+    public User findById(String id) {
+        lock.readLock().lock();
+        try {
+            for (User u : readAll()) {
+                if (Objects.equals(u.id, id)) return u;
+            }
+            return null;
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    public boolean replace(User updated) {
+        lock.writeLock().lock();
+        try {
+            List<User> users = readAll();
+            for (int i = 0; i < users.size(); i++) {
+                if (Objects.equals(users.get(i).id, updated.id)) {
+                    users.set(i, updated);
+                    writeAll(users);
+                    return true;
+                }
+            }
+            return false;
+        } finally {
+            lock.writeLock().unlock();
         }
     }
 
