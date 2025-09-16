@@ -203,7 +203,10 @@ public class ProtocolRouter {
                         return err(requestId, "validation_error", "board_id_required");
                     if (bs.findById(boardId) == null) return err(requestId, "not_found", "board_not_found");
 
-                    var tasks = ts.list(boardId);
+                    String sort  = str(data, "sort");   // optional: createdAt|priority|title
+                    String order = str(data, "order");  // optional: asc|desc
+
+                    var tasks = ts.listSorted(boardId, sort, order);
                     var arr = new com.google.gson.JsonArray();
                     for (var t : tasks) {
                         JsonObject o = new JsonObject();

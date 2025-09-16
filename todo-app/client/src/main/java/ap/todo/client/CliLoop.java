@@ -31,7 +31,7 @@ public class CliLoop {
         System.out.println("  set_open_collab <on|off>");
         System.out.println("  logout");
         System.out.println("  create_board <name>");
-        System.out.println("  list_boards");
+        System.out.println("  list_tasks <createdAt|priority|title> <asc|desc>");
         System.out.println("  add_user_to_board <boardId> <username>");
         System.out.println("  view_board <boardId>");
         System.out.println("  add_task \"title;desc\" <PRIORITY>");
@@ -140,7 +140,7 @@ public class CliLoop {
                         JsonObject d = new JsonObject();
                         d.addProperty("username", currentUser);  // caller (not used on server yet)
                         d.addProperty("boardId", parts.get(1));
-                        d.addProperty("targetUsername", parts.get(2));     // target username (server expects key = "username")
+                        d.addProperty("targetUsername", parts.get(2));
                         req.add("data", d);
                     }
                     case "view_board" -> {
@@ -185,12 +185,25 @@ public class CliLoop {
                             out("view a board first: view_board <boardId>");
                             continue;
                         }
+                        if (!isValidCmdArgs(cmd, parts)) {
+                            out("usage: list_tasks <createdAt|priority|title> <asc|desc>");
+                            continue;
+                        }
+                        String sort = (parts.size() >= 2) ? parts.get(1) : null;
+                        String order = (parts.size() >= 3) ? parts.get(2) : null;
+
+                        sort = normalizeSort(sort);   // null -> "createdAt"
+                        order = normalizeOrder(order);
+
                         req.addProperty("action", "LIST_TASKS");
                         req.addProperty("token", token);
                         JsonObject d = new JsonObject();
                         d.addProperty("boardId", viewingBoardId);
+                        if (sort != null) d.addProperty("sort", sort);
+                        if (order != null) d.addProperty("order", order);
                         req.add("data", d);
                     }
+
                     case "update_task_status" -> {
                         if (!isValidCmdArgs(cmd, parts)) {
                             out("usage: update_task_status <taskId> <todo|inProgress|done>");
@@ -403,9 +416,10 @@ public class CliLoop {
             case "login":
                 // register <user> <pass>, login <user> <pass>
                 return n == 3 && !tokens.get(1).isBlank() && !tokens.get(2).isBlank();
+            case "list_tasks":
+                return n <= 3;
             case "logout":
             case "list_boards":
-            case "list_tasks":
             case "exit":
                 // no extra args
                 return n == 1;
@@ -463,6 +477,31 @@ public class CliLoop {
                         s.equalsIgnoreCase("inProgress") ||
                         s.equalsIgnoreCase("done")
         );
+    }
+
+    private static String normalizeSort(String s) {
+        if (s == null || s.isBlank()) return "createdAt";
+        String x = s.toLowerCase();
+        // aliases
+        if (x.equals("c") || x.equals("created_at")) return "createdAt";
+        if (x.equals("p")) return "priority";
+        if (x.equals("t")) return "title";
+
+        // whitelist
+        return switch (x) {
+            case "createdat" -> "createdAt";
+            case "priority" -> "priority";
+            case "title" -> "title";
+            default -> "createdAt";  // fallback
+        };
+    }
+
+    private static String normalizeOrder(String s) {
+        if (s == null || s.isBlank()) return "asc";
+        String x = s.toLowerCase();
+        if (x.equals("a")) return "asc";
+        if (x.equals("d")) return "desc";
+        return (x.equals("desc") ? "desc" : "asc");
     }
 
 
